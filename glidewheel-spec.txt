@@ -1,0 +1,677 @@
+# Glidewheel
+
+Open-source macOS utility for independent mouse and trackpad scrolling.
+
+## 1. Project Summary
+
+Glidewheel is a lightweight native macOS menu bar utility that allows mouse and trackpad scrolling direction to be configured independently.
+
+The initial use case is simple:
+
+- Keep Natural Scrolling enabled for the Mac trackpad.
+- Reverse scrolling only for external mice.
+- Do not alter normal trackpad behavior.
+- Keep the utility lightweight, native, private, and open source.
+
+Glidewheel should solve one specific macOS annoyance extremely well before growing into a broader input customization tool.
+
+## 2. Problem
+
+macOS exposes a single global "Natural scrolling" setting.
+
+This means users who prefer:
+
+- Natural scrolling on a trackpad, and
+- Traditional scrolling on a mouse wheel
+
+cannot configure both at the same time using built-in macOS settings.
+
+Changing the macOS setting fixes one device while making the other feel inverted.
+
+Glidewheel solves this by leaving the macOS trackpad behavior untouched and modifying only qualifying mouse scroll events.
+
+## 3. Product Principles
+
+1. Native
+   - Swift
+   - AppKit / SwiftUI where appropriate
+   - CoreGraphics / Quartz Event Services for event handling
+   - No Electron, Flutter, Tauri, or embedded web runtime
+
+2. Lightweight
+   - Very low idle CPU usage
+   - Small memory footprint
+   - No unnecessary background services
+   - No analytics
+
+3. Private
+   - No network access required
+   - No telemetry
+   - No account
+   - No collected input data
+   - All preferences stored locally
+
+4. Focused
+   - v0.1 solves independent mouse scrolling
+   - Avoid turning the first version into a full mouse driver
+
+5. Open Source
+   - Public Git repository
+   - Clear README
+   - Simple build instructions
+   - Permissive license, preferably MIT
+
+## 4. Initial User Experience
+
+User installs and launches Glidewheel.
+
+The app appears in the macOS menu bar.
+
+Default menu:
+
+Glidewheel
+
+[✓] Reverse Mouse Scrolling
+[ ] Reverse Horizontal Scrolling
+
+----------------------------
+
+Launch at Login
+Open Settings
+About Glidewheel
+Quit Glidewheel
+
+The app should not open a normal dock window during everyday usage.
+
+## 5. MVP Scope
+
+### Required
+
+- macOS menu bar application
+- Detect scroll wheel events
+- Distinguish mouse scrolling from trackpad scrolling reliably enough for daily use
+- Reverse mouse vertical scroll direction
+- Preserve native trackpad scrolling
+- Enable/disable processing instantly
+- Persist settings between launches
+- Launch at Login option
+- Accessibility/Input Monitoring permission guidance
+- Automatically recover if the event tap becomes disabled
+- Work correctly when a mouse is connected or disconnected while the app is running
+
+### Nice to Have for v0.1
+
+- Reverse horizontal mouse scrolling independently
+- Small status indicator showing whether interception is active
+- "Start at Login" using ServiceManagement
+- Simple About window with GitHub link and version information
+
+### Explicitly Out of Scope for v0.1
+
+- Mouse acceleration configuration
+- Pointer speed configuration
+- Button remapping
+- Gesture remapping
+- Per-application settings
+- Complex device profiles
+- Cloud sync
+- Accounts
+- Analytics
+- Auto-update infrastructure unless trivial to add
+- Keyboard remapping
+
+## 6. Technical Approach
+
+### 6.1 Event Interception
+
+Use Quartz Event Services / CGEventTap to observe and modify scroll wheel events.
+
+Relevant event:
+
+CGEventType.scrollWheel
+
+Create a session-level event tap and intercept scroll events before applications consume them.
+
+Conceptually:
+
+CGEventTap
+    |
+    v
+Scroll Event
+    |
+    +--> Trackpad? ------> pass through unchanged
+    |
+    +--> Mouse? ---------> reverse selected deltas
+                            |
+                            v
+                         return event
+
+The implementation must avoid creating synthetic scroll loops or recursively processing its own modified events.
+
+### 6.2 Scroll Values
+
+Do not modify only the coarse scroll-wheel delta.
+
+macOS scroll events can expose multiple representations including:
+
+- Line-based deltas
+- Point/pixel deltas
+- Fixed-point deltas
+
+The implementation should inspect and reverse all relevant axis values required for consistent behavior across common mice and applications.
+
+Vertical axis:
+- Axis 1
+
+Horizontal axis:
+- Axis 2
+
+When enabled:
+
+newDelta = oldDelta * -1
+
+### 6.3 Mouse vs Trackpad Classification
+
+This is the most important technical problem in the project.
+
+The classifier should use characteristics such as:
+
+- NSEvent phase
+- Momentum phase
+- Scroll precision / continuous scrolling behavior
+- Event fields exposed by CGEvent/NSEvent
+- Device characteristics where available
+
+Trackpad events frequently contain gesture phase and momentum information, while traditional wheel events generally behave differently.
+
+However, Glidewheel should not assume one heuristic is universally correct.
+
+Create a dedicated InputClassifier abstraction so detection logic can evolve independently from event interception.
+
+Example:
+
+enum ScrollInputType {
+    case mouse
+    case trackpad
+    case unknown
+}
+
+protocol ScrollInputClassifying {
+    func classify(_ event: CGEvent) -> ScrollInputType
+}
+
+For unknown events, the safest default should be to pass the event through unchanged.
+
+### 6.4 Permissions
+
+Glidewheel will require the appropriate macOS permission to intercept/modify input events.
+
+The app should:
+
+1. Detect whether permission is available.
+2. Explain clearly why it is needed.
+3. Provide a button to open the relevant System Settings pane.
+4. Detect when permission becomes available.
+5. Start interception without requiring unnecessary restarts when possible.
+
+Permission messaging should explicitly state that Glidewheel:
+
+- Processes scroll events locally
+- Does not record keyboard input
+- Does not transmit input data
+- Does not use analytics
+
+## 7. Architecture
+
+Suggested structure:
+
+Glidewheel/
+|
+|-- App/
+|   |-- GlidewheelApp.swift
+|   |-- AppDelegate.swift
+|
+|-- Input/
+|   |-- ScrollInterceptor.swift
+|   |-- InputClassifier.swift
+|   |-- ScrollTransformer.swift
+|   `-- EventTapManager.swift
+|
+|-- Settings/
+|   |-- AppSettings.swift
+|   `-- SettingsStore.swift
+|
+|-- UI/
+|   |-- MenuBarView.swift
+|   |-- SettingsView.swift
+|   |-- PermissionsView.swift
+|   `-- AboutView.swift
+|
+|-- System/
+|   |-- PermissionManager.swift
+|   `-- LaunchAtLoginManager.swift
+|
+`-- Tests/
+    |-- InputClassifierTests.swift
+    |-- ScrollTransformerTests.swift
+    `-- SettingsTests.swift
+
+## 8. Component Responsibilities
+
+### EventTapManager
+
+Responsible for:
+
+- Creating CGEventTap
+- Starting/stopping event interception
+- Maintaining the run loop source
+- Detecting disabled event taps
+- Re-enabling taps when appropriate
+
+Should know as little as possible about UI.
+
+### ScrollInterceptor
+
+Receives scroll events and coordinates:
+
+1. Classification
+2. Settings lookup
+3. Transformation
+4. Returning the event
+
+### InputClassifier
+
+Determines whether an event most likely originated from:
+
+- Mouse
+- Trackpad
+- Unknown source
+
+Must be independently testable.
+
+### ScrollTransformer
+
+Pure transformation logic.
+
+Input:
+- CGEvent
+- Settings
+- Input type
+
+Output:
+- Modified or unchanged CGEvent
+
+Prefer keeping transformation calculations deterministic and testable.
+
+### AppSettings
+
+Initial fields:
+
+reverseMouseVertical: Bool = true
+reverseMouseHorizontal: Bool = false
+launchAtLogin: Bool = false
+
+Potential future fields should not be added until required.
+
+### PermissionManager
+
+Handles:
+
+- Accessibility/Input permission status
+- Permission prompts
+- Opening System Settings
+- Communicating permission status to UI
+
+## 9. Menu Bar UX
+
+The app should primarily live in the menu bar.
+
+Desired behavior:
+
+- No Dock icon by default
+- Clicking the icon exposes immediate controls
+- Toggling reverse scrolling takes effect immediately
+- Settings should be minimal
+- If permission is missing, this should be clearly visible
+
+Possible menu bar icon concept:
+
+A minimal mouse wheel / two-direction scroll glyph.
+
+Avoid overly detailed icons.
+
+## 10. Settings Window
+
+The initial settings window should contain no more than:
+
+Scrolling
+- Reverse mouse vertical scrolling
+- Reverse mouse horizontal scrolling
+
+General
+- Launch Glidewheel at login
+
+Permissions
+- Input permission status
+
+About
+- Version
+- GitHub repository
+- Open-source license
+
+## 11. Behavior Requirements
+
+### Trackpad
+
+With macOS Natural Scrolling enabled:
+
+- One-finger/two-finger scrolling behavior must remain exactly as macOS provides it.
+- Momentum scrolling must remain untouched.
+- Horizontal trackpad scrolling must remain untouched.
+
+### Mouse
+
+With Reverse Mouse Scrolling enabled:
+
+Mouse wheel down:
+- Content moves down.
+
+Mouse wheel up:
+- Content moves up.
+
+This should feel like traditional non-natural mouse wheel scrolling.
+
+### Unknown Input
+
+Unknown/unclassified scrolling input:
+
+- Pass through unchanged.
+
+Failing safe is more important than reversing every possible device.
+
+## 12. Performance Requirements
+
+Target behavior:
+
+- Negligible CPU usage while idle
+- No polling loops for input detection
+- Event-driven architecture
+- Scroll processing should add no perceptible latency
+- Avoid allocations in the high-frequency event callback where practical
+
+The event callback should remain extremely small.
+
+Anything expensive should happen outside the event processing path.
+
+## 13. Reliability Requirements
+
+The app must handle:
+
+- Sleep/wake
+- Screen lock/unlock
+- Mouse hot-plugging
+- Bluetooth mouse reconnecting
+- USB mouse reconnecting
+- Accessibility permission being removed
+- Event tap timeout/disable events
+- App relaunch
+- macOS restart
+
+If the event tap is disabled by macOS, Glidewheel should attempt to restore it safely.
+
+## 14. Security and Privacy
+
+Glidewheel will process system input events, so trust is particularly important.
+
+Rules:
+
+- No telemetry
+- No analytics SDK
+- No crash-reporting SDK by default
+- No network requests required for core functionality
+- Never store raw input events
+- Never log user input contents
+- Avoid requesting permissions unrelated to scrolling
+- Document all requested permissions in README
+
+The repository should make this easy to audit.
+
+## 15. Testing
+
+### Unit Tests
+
+ScrollTransformer:
+- Vertical delta reverses correctly
+- Horizontal delta reverses correctly
+- Disabled settings do not modify event
+- Trackpad event remains unchanged
+- Unknown input remains unchanged
+
+InputClassifier:
+- Mouse-like fixture -> mouse
+- Trackpad phase event -> trackpad
+- Momentum event -> trackpad
+- Ambiguous event -> unknown
+
+Settings:
+- Defaults
+- Persistence
+- Migration if settings format changes later
+
+### Manual Test Matrix
+
+Devices:
+- Generic USB mouse
+- Generic Bluetooth mouse
+- Logitech mouse if available
+- Apple Magic Mouse if available
+- MacBook trackpad / Magic Trackpad
+
+Apps:
+- Safari
+- Chrome
+- Finder
+- Xcode
+- Terminal
+- VS Code/Zed
+- Scrollable SwiftUI/AppKit applications
+
+Verify:
+- Vertical scroll
+- Horizontal scroll
+- Fast wheel movement
+- Slow wheel movement
+- Trackpad momentum
+- Switching between mouse and trackpad rapidly
+
+## 16. Logging
+
+Logging should be minimal.
+
+Use os.Logger.
+
+Allowed:
+- Event tap started
+- Event tap stopped
+- Permission missing
+- Event tap disabled
+- Event tap recovered
+- Settings changed
+
+Do not log:
+- Every scroll event
+- Raw event payloads
+- Keyboard input
+- Application content
+
+A debug build may expose optional diagnostic logging for classifier development.
+
+## 17. Open Source Repository
+
+Suggested repository layout:
+
+glidewheel/
+|
+|-- Glidewheel/
+|-- GlidewheelTests/
+|-- assets/
+|-- docs/
+|-- .github/
+|   |-- ISSUE_TEMPLATE/
+|   `-- workflows/
+|
+|-- README.md
+|-- CONTRIBUTING.md
+|-- LICENSE
+|-- SECURITY.md
+`-- CHANGELOG.md
+
+Recommended license:
+
+MIT License
+
+## 18. README Structure
+
+The README should eventually include:
+
+1. Glidewheel logo/icon
+2. One-line description
+3. Screenshot
+4. Why Glidewheel exists
+5. Features
+6. Installation
+7. Permissions
+8. Build from source
+9. Privacy
+10. Roadmap
+11. Contributing
+12. License
+
+Suggested tagline:
+
+"Natural trackpad. Normal mouse."
+
+Alternative:
+
+"Independent scrolling for macOS."
+
+## 19. Distribution
+
+Initial distribution:
+
+- GitHub Releases
+- Signed/notarized .dmg or .zip when possible
+- Build-from-source instructions
+
+Future:
+
+- Homebrew Cask
+- Sparkle updates
+- Possibly Mac App Store only if sandbox/API limitations do not interfere with required input interception
+
+Do not make App Store distribution a requirement for MVP.
+
+## 20. Version Roadmap
+
+### v0.1 - The Core
+
+- Menu bar app
+- Reverse mouse vertical scrolling
+- Trackpad unchanged
+- Permission handling
+- Persistent preference
+- Launch at Login
+- Open-source release
+
+### v0.2 - Better Scrolling
+
+- Horizontal reversal
+- Improved mouse/trackpad classification
+- Device diagnostics
+- Better support for smooth-scroll mice
+
+### v0.3 - Per-Device Controls
+
+Potential:
+
+- Detect connected pointing devices
+- Store preferences per device
+- Different behavior for:
+  - USB mouse
+  - Bluetooth mouse
+  - Magic Mouse
+  - Trackpad
+
+### v0.4+ - Optional Advanced Controls
+
+Only if demand exists:
+
+- Scroll speed
+- Scroll acceleration
+- Disable acceleration
+- Per-app profiles
+- Mouse button mapping
+
+These should remain optional so Glidewheel does not lose its lightweight character.
+
+## 21. Definition of Done for v0.1
+
+v0.1 is complete when:
+
+- The app runs as a native macOS menu bar utility.
+- Natural scrolling can stay enabled in macOS.
+- Trackpad scrolling remains natural.
+- A normal external mouse scrolls traditionally.
+- The behavior survives application relaunch.
+- Launch at Login works.
+- Permission state is understandable.
+- No network connection is required.
+- Idle resource usage is negligible.
+- Core transformation logic has tests.
+- README contains build and permission instructions.
+- The project can be built from source by another developer.
+
+## 22. Non-Goals
+
+Glidewheel is not intended to become:
+
+- A replacement for Logitech Options
+- A keyboard remapper
+- A window manager
+- A macro engine
+- A gesture automation suite
+- A general-purpose BetterTouchTool replacement
+
+Its identity should remain:
+
+A tiny, native macOS utility that fixes mouse and trackpad scrolling independently.
+
+## 23. Naming
+
+Project name:
+
+Glidewheel
+
+Reasoning:
+
+- "Glide" evokes trackpad movement.
+- "Wheel" clearly references mouse wheel scrolling.
+- The name describes the exact intersection the app manages.
+- It sounds like a native utility rather than a driver or enterprise tool.
+- It is short enough for a menu bar app, GitHub repository, and command/release name.
+
+Repository name:
+
+glidewheel
+
+Bundle/display name:
+
+Glidewheel
+
+Suggested bundle identifier:
+
+com.maskedsyntax.Glidewheel
+
+Suggested one-line description:
+
+A tiny open-source macOS utility for independent mouse and trackpad scrolling.
